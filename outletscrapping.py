@@ -21,7 +21,7 @@ FIELD_MASK = (
 )
 
 
-def search_places(api_key, area, sectors, extra_keyword, page_size):
+def search_places(api_key, area, sectors, extra_keyword, page_size, sector_queries):
     """Search Google Places once per selected sector and de-duplicate results."""
     headers = {
         "Content-Type": "application/json",
@@ -32,7 +32,9 @@ def search_places(api_key, area, sectors, extra_keyword, page_size):
     errors = []
 
     for sector in sectors:
-        query_parts = [extra_keyword.strip(), SECTORS[sector], f"in {area.strip()}"]
+        query_parts = [
+            extra_keyword.strip(), sector_queries[sector], f"in {area.strip()}"
+        ]
         query = " ".join(part for part in query_parts if part)
         payload = {
             "textQuery": query,
@@ -115,6 +117,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+if "sector_queries" not in st.session_state:
+    st.session_state.sector_queries = SECTORS.copy()
+
+badge_color = st.session_state.get("badge_color", "#d94555")
+badge_rgb = tuple(int(badge_color[index : index + 2], 16) for index in (1, 3, 5))
+badge_luminance = (
+    0.299 * badge_rgb[0] + 0.587 * badge_rgb[1] + 0.114 * badge_rgb[2]
+)
+badge_text_color = "#ffffff" if badge_luminance < 145 else "#17212b"
+
 st.markdown(
     """
     <style>
@@ -124,10 +136,19 @@ st.markdown(
         background: linear-gradient(120deg, #102d4f, #176b70); margin-bottom: 1.3rem; }
       .hero h1 { margin: 0; font-size: 2rem; }
       .hero p { margin: .45rem 0 0; opacity: .88; }
-      [data-testid="stMetric"] { background: white; padding: 1rem;
-        border: 1px solid #e8edf3; border-radius: 14px; }
+            [data-testid="stMetric"] { background: white; padding: 1rem;
+                border: 1px solid #e8edf3; border-radius: 14px; }
+            [data-baseweb="tag"] {
+                background-color: __BADGE_COLOR__ !important;
+                border-color: __BADGE_COLOR__ !important;
+            }
+            [data-baseweb="tag"] span,
+            [data-baseweb="tag"] svg { color: __BADGE_TEXT_COLOR__ !important;
+                fill: __BADGE_TEXT_COLOR__ !important; }
     </style>
-    """,
+    """.replace("__BADGE_COLOR__", badge_color).replace(
+        "__BADGE_TEXT_COLOR__", badge_text_color
+    ),
     unsafe_allow_html=True,
 )
 
@@ -139,6 +160,7 @@ st.markdown(
 
 with st.sidebar:
     st.header("Kriteria pencarian")
+    st.color_picker("Warna badge", value=badge_color, key="badge_color")
     mode = st.radio("Mode penggunaan", ["Demo gratis", "Google Places API"])
     api_key = ""
     if mode == "Google Places API":
@@ -149,10 +171,31 @@ with st.sidebar:
             help="Key hanya dipakai untuk sesi ini. Bisa juga diatur lewat environment variable.",
         )
     area = st.text_input("Kota / area", value="Surabaya, Indonesia")
+    with st.expander("Tambah jenis outlet"):
+        new_sector_name = st.text_input("Nama jenis outlet", key="new_sector_name")
+        new_sector_query = st.text_input(
+            "Kata kunci pencarian Google", key="new_sector_query",
+            help="Contoh: pharmacy, bakery, atau pet shop.",
+        )
+        st.caption("Jenis tambahan berlaku selama sesi Streamlit ini.")
+        if st.button("Tambah jenis", use_container_width=True):
+            name = new_sector_name.strip()
+            query = new_sector_query.strip()
+            existing_names = {
+                sector.casefold() for sector in st.session_state.sector_queries
+            }
+            if not name or not query:
+                st.error("Nama jenis dan kata kunci wajib diisi.")
+            elif name.casefold() in existing_names:
+                st.error("Jenis outlet tersebut sudah tersedia.")
+            else:
+                st.session_state.sector_queries[name] = query
+                st.rerun()
+
     sectors = st.multiselect(
         "Jenis outlet",
-        options=list(SECTORS),
-        default=["Retail Outlet", "Food Service", "Restaurant"],
+        options=list(st.session_state.sector_queries),
+        default=list(st.session_state.sector_queries),
     )
     extra_keyword = st.text_input(
         "Kata kunci tambahan", placeholder="Contoh: supermarket, bakery, cafe"
@@ -182,7 +225,8 @@ if search_clicked:
     else:
         with st.spinner("Sedang mencari calon outlet..."):
             rows, errors = search_places(
-                api_key, area, sectors, extra_keyword, page_size
+                api_key, area, sectors, extra_keyword, page_size,
+                st.session_state.sector_queries,
             )
         st.session_state.outlet_results = rows
         st.session_state.search_errors = errors
