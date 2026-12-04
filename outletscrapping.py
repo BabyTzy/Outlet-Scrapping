@@ -169,6 +169,13 @@ def search_places(api_key, area, sectors, extra_keyword, sector_queries):
                     break
                 payload["pageToken"] = next_page_token
         except requests.exceptions.RequestException as error:
+            if error.response is not None and error.response.status_code == 429:
+                errors.append(
+                    f"{sector}: kuota harian Google Places sudah habis (HTTP 429). "
+                    "Pencarian dihentikan agar tidak mengirim request tambahan. "
+                    "Coba lagi setelah kuota direset atau naikkan kuota di Google Cloud Console."
+                )
+                return list(results.values()), errors
             detail = error.response.text if error.response is not None else str(error)
             errors.append(f"{sector}: {detail[:500]}")
         except (ValueError, KeyError) as error:
