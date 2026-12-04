@@ -1,7 +1,5 @@
-
 """Streamlit UI for finding potential Masuya outlet prospects with Google Places."""
 
-import csv
 import io
 import os
 
@@ -98,16 +96,27 @@ def make_demo_places(area, sectors):
     return rows
 
 
-def make_csv(rows):
-    output = io.StringIO()
+def make_excel(rows):
     fieldnames = [
         "Sektor", "Nama Outlet", "Alamat", "Latitude", "Longitude",
         "Place ID", "Google Maps",
     ]
-    writer = csv.DictWriter(output, fieldnames=fieldnames)
-    writer.writeheader()
-    writer.writerows(rows)
-    return "\ufeff" + output.getvalue()
+    dataframe = pd.DataFrame(rows, columns=fieldnames)
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+        dataframe.to_excel(writer, index=False, sheet_name="Daftar Outlet")
+        worksheet = writer.sheets["Daftar Outlet"]
+        header_format = writer.book.add_format(
+            {"bold": True, "bg_color": "#102d4f", "font_color": "#ffffff"}
+        )
+        for column_index, column_name in enumerate(fieldnames):
+            worksheet.write(0, column_index, column_name, header_format)
+            values = dataframe[column_name].fillna("").astype(str)
+            width = min(max([len(column_name), *values.map(len).tolist()]) + 2, 42)
+            worksheet.set_column(column_index, column_index, width)
+        worksheet.freeze_panes(1, 0)
+        worksheet.autofilter(0, 0, len(dataframe), len(fieldnames) - 1)
+    return output.getvalue()
 
 
 st.set_page_config(
@@ -134,17 +143,49 @@ st.markdown(
       .block-container { padding-top: 2rem; max-width: 1440px; }
       .hero { padding: 1.5rem 1.8rem; border-radius: 18px; color: white;
         background: linear-gradient(120deg, #102d4f, #176b70); margin-bottom: 1.3rem; }
-      .hero h1 { margin: 0; font-size: 2rem; }
-      .hero p { margin: .45rem 0 0; opacity: .88; }
-            [data-testid="stMetric"] { background: white; padding: 1rem;
-                border: 1px solid #e8edf3; border-radius: 14px; }
-            [data-baseweb="tag"] {
-                background-color: __BADGE_COLOR__ !important;
-                border-color: __BADGE_COLOR__ !important;
-            }
-            [data-baseweb="tag"] span,
-            [data-baseweb="tag"] svg { color: __BADGE_TEXT_COLOR__ !important;
-                fill: __BADGE_TEXT_COLOR__ !important; }
+      .hero h1 { margin: 0; font-size: 2rem; color: #ffffff !important; }
+      .hero p { margin: .45rem 0 0; opacity: .92; color: #ffffff !important; }
+      .stApp h1, .stApp h2, .stApp h3 { color: #1f2937 !important; }
+      [data-testid="stMetric"] {
+        background: #ffffff;
+        padding: 1rem;
+        border: 1px solid #e8edf3;
+        border-radius: 14px;
+      }
+            [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * {
+        color: #64748b !important;
+      }
+            [data-testid="stMetricValue"], [data-testid="stMetricValue"] * {
+        color: #102d4f !important;
+      }
+      [data-testid="stDownloadButton"] button {
+        background-color: #176b70 !important;
+        border: 1px solid #176b70 !important;
+        color: #ffffff !important;
+        transition: background-color .15s ease, border-color .15s ease;
+      }
+      [data-testid="stDownloadButton"] button * {
+        color: #ffffff !important;
+      }
+      [data-testid="stDownloadButton"] button:hover {
+        background-color: #102d4f !important;
+        border-color: #102d4f !important;
+      }
+      [data-testid="stDownloadButton"] button:hover * {
+        color: #ffffff !important;
+      }
+      [data-testid="stDownloadButton"] button:focus,
+      [data-testid="stDownloadButton"] button:active {
+        color: #ffffff !important;
+        box-shadow: 0 0 0 3px rgba(23, 107, 112, .25) !important;
+      }
+      [data-baseweb="tag"] {
+        background-color: __BADGE_COLOR__ !important;
+        border-color: __BADGE_COLOR__ !important;
+      }
+      [data-baseweb="tag"] span,
+      [data-baseweb="tag"] svg { color: __BADGE_TEXT_COLOR__ !important;
+        fill: __BADGE_TEXT_COLOR__ !important; }
     </style>
     """.replace("__BADGE_COLOR__", badge_color).replace(
         "__BADGE_TEXT_COLOR__", badge_text_color
@@ -268,10 +309,10 @@ if rows:
             },
         )
         st.download_button(
-            "⬇️ Download CSV",
-            data=make_csv(filtered_rows),
-            file_name="masuya_outlet_prospects.csv",
-            mime="text/csv",
+            "⬇️ Download Excel",
+            data=make_excel(filtered_rows),
+            file_name="masuya_outlet_prospects.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             disabled=not filtered_rows,
         )
     with tab_map:
