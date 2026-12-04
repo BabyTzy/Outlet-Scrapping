@@ -105,12 +105,14 @@ SECTORS = {
     "Tea store": "Tea store",
 }
 FIELD_MASK = (
-    "places.id,places.displayName,places.formattedAddress,places.location"
+    "places.id,places.displayName,places.formattedAddress,places.location,nextPageToken"
 )
+PLACES_PAGE_SIZE = 20
+MAX_PAGES_PER_SECTOR = 3
 
 
-def search_places(api_key, area, sectors, extra_keyword, page_size, sector_queries):
-    """Search Google Places once per selected sector and de-duplicate results."""
+def search_places(api_key, area, sectors, extra_keyword, sector_queries):
+    """Fetch all available Google Places pages per sector and de-duplicate."""
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": api_key,
@@ -126,38 +128,46 @@ def search_places(api_key, area, sectors, extra_keyword, page_size, sector_queri
         query = " ".join(part for part in query_parts if part)
         payload = {
             "textQuery": query,
-            "pageSize": page_size,
+            "pageSize": PLACES_PAGE_SIZE,
             "languageCode": "id",
             "regionCode": "ID",
         }
 
         try:
-            response = requests.post(
-                PLACES_URL, headers=headers, json=payload, timeout=30
-            )
-            response.raise_for_status()
-            places = response.json().get("places", [])
-            for place in places:
-                place_id = place.get("id")
-                if not place_id:
-                    continue
-
-                location = place.get("location", {})
-                results.setdefault(
-                    place_id,
-                    {
-                        "Sektor": sector,
-                        "Nama Outlet": place.get("displayName", {}).get("text", "-"),
-                        "Alamat": place.get("formattedAddress", "-"),
-                        "Latitude": location.get("latitude"),
-                        "Longitude": location.get("longitude"),
-                        "Place ID": place_id,
-                        "Google Maps": (
-                            "https://www.google.com/maps/search/?api=1"
-                            f"&query_place_id={place_id}"
-                        ),
-                    },
+            page_number = 0
+            while page_number < MAX_PAGES_PER_SECTOR:
+                response = requests.post(
+                    PLACES_URL, headers=headers, json=payload, timeout=30
                 )
+                response.raise_for_status()
+                page_data = response.json()
+                for place in page_data.get("places", []):
+                    place_id = place.get("id")
+                    if not place_id:
+                        continue
+
+                    location = place.get("location", {})
+                    results.setdefault(
+                        place_id,
+                        {
+                            "Sektor": sector,
+                            "Nama Outlet": place.get("displayName", {}).get("text", "-"),
+                            "Alamat": place.get("formattedAddress", "-"),
+                            "Latitude": location.get("latitude"),
+                            "Longitude": location.get("longitude"),
+                            "Place ID": place_id,
+                            "Google Maps": (
+                                "https://www.google.com/maps/search/?api=1"
+                                f"&query_place_id={place_id}"
+                            ),
+                        },
+                    )
+
+                next_page_token = page_data.get("nextPageToken")
+                page_number += 1
+                if not next_page_token:
+                    break
+                payload["pageToken"] = next_page_token
         except requests.exceptions.RequestException as error:
             detail = error.response.text if error.response is not None else str(error)
             errors.append(f"{sector}: {detail[:500]}")
@@ -336,12 +346,14 @@ with st.sidebar:
     extra_keyword = st.text_input(
         "Kata kunci tambahan", placeholder="Contoh: supermarket, bakery, cafe"
     )
-    page_size = st.slider("Maksimum hasil per jenis", min_value=1, max_value=20, value=20)
     search_clicked = st.button("🔎 Cari outlet", type="primary", use_container_width=True)
     if mode == "Demo gratis":
         st.caption("Mode demo memakai data simulasi dan tidak memanggil Google API.")
     else:
-        st.caption("Pencarian Google Places API dapat menimbulkan biaya API.")
+        st.caption(
+            "Mengambil semua halaman yang tersedia (maksimum 60 hasil per jenis). "
+            "Setiap halaman tambahan dapat menambah biaya Google Places API."
+        )
 
 if "outlet_results" not in st.session_state:
     st.session_state.outlet_results = []
@@ -361,8 +373,7 @@ if search_clicked:
     else:
         with st.spinner("Sedang mencari calon outlet..."):
             rows, errors = search_places(
-                api_key, area, sectors, extra_keyword, page_size,
-                st.session_state.sector_queries,
+                api_key, area, sectors, extra_keyword, st.session_state.sector_queries
             )
         st.session_state.outlet_results = rows
         st.session_state.search_errors = errors
@@ -419,7 +430,8 @@ if rows:
 
     st.caption(
         "Data berasal dari Google Places; verifikasi kecocokan outlet dan potensi bisnis "
-        "sebelum ditindaklanjuti. Hasil dibatasi maksimum 20 per jenis outlet per pencarian."
+        "sebelum ditindaklanjuti. Aplikasi mengambil semua halaman yang tersedia, "
+        "maksimum 60 hasil per jenis outlet sesuai batas Google Places."
     )
 else:
     st.info("Atur kriteria di panel kiri, lalu pilih **Cari outlet** untuk memulai.")
