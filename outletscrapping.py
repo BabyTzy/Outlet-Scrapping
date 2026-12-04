@@ -2,6 +2,7 @@
 
 import io
 import os
+from decimal import Decimal
 
 import pandas as pd
 import requests
@@ -105,7 +106,8 @@ SECTORS = {
     "Tea store": "Tea store",
 }
 FIELD_MASK = (
-    "places.id,places.displayName,places.formattedAddress,places.location,nextPageToken"
+    "places.id,places.displayName,places.formattedAddress,places.location,"
+    "places.priceLevel,places.priceRange,nextPageToken"
 )
 PLACES_PAGE_SIZE = 20
 MAX_PAGES_PER_SECTOR = 3
@@ -155,6 +157,12 @@ def search_places(api_key, area, sectors, extra_keyword, sector_queries):
                             "Alamat": place.get("formattedAddress", "-"),
                             "Latitude": location.get("latitude"),
                             "Longitude": location.get("longitude"),
+                            "Level Harga": format_price_level(
+                                place.get("priceLevel")
+                            ),
+                            "Rentang Harga": format_price_range(
+                                place.get("priceRange")
+                            ),
                             "Place ID": place_id,
                             "Google Maps": (
                                 "https://www.google.com/maps/search/?api=1"
@@ -184,6 +192,46 @@ def search_places(api_key, area, sectors, extra_keyword, sector_queries):
     return list(results.values()), errors
 
 
+def format_price_level(price_level):
+    """Convert Google's price-level enum to a readable Indonesian label."""
+    labels = {
+        "PRICE_LEVEL_FREE": "Gratis",
+        "PRICE_LEVEL_INEXPENSIVE": "Murah",
+        "PRICE_LEVEL_MODERATE": "Sedang",
+        "PRICE_LEVEL_EXPENSIVE": "Mahal",
+        "PRICE_LEVEL_VERY_EXPENSIVE": "Sangat mahal",
+        "PRICE_LEVEL_UNSPECIFIED": "Tidak tersedia",
+    }
+    return labels.get(price_level, "-")
+
+
+def format_money(money):
+    """Format a Google Places Money object using Indonesian separators."""
+    if not isinstance(money, dict):
+        return ""
+
+    currency = money.get("currencyCode", "")
+    amount = Decimal(str(money.get("units", 0))) + (
+        Decimal(str(money.get("nanos", 0))) / Decimal(1_000_000_000)
+    )
+    formatted_amount = format(amount, ",.2f").rstrip("0").rstrip(".")
+    formatted_amount = formatted_amount.replace(",", "_").replace(".", ",")
+    formatted_amount = formatted_amount.replace("_", ".")
+    return f"{currency} {formatted_amount}".strip()
+
+
+def format_price_range(price_range):
+    """Format the low/high prices returned by Google Places, when available."""
+    if not isinstance(price_range, dict):
+        return "-"
+
+    start_price = format_money(price_range.get("startPrice"))
+    end_price = format_money(price_range.get("endPrice"))
+    if start_price and end_price:
+        return f"{start_price} – {end_price}"
+    return start_price or end_price or "-"
+
+
 def make_demo_places(area, sectors):
     """Return clearly labeled sample rows for a free UI-only preview."""
     rows = []
@@ -196,6 +244,11 @@ def make_demo_places(area, sectors):
                     "Alamat": f"Data simulasi untuk {area}",
                     "Latitude": None,
                     "Longitude": None,
+                    "Level Harga": "Sedang" if index == 1 else "Murah",
+                    "Rentang Harga": (
+                        "IDR 20.000 – IDR 80.000 (SIMULASI)"
+                        if index == 1 else "IDR 10.000 – IDR 40.000 (SIMULASI)"
+                    ),
                     "Place ID": f"DEMO-{sector.replace(' ', '-').upper()}-{index}",
                     "Google Maps": "",
                 }
@@ -206,7 +259,7 @@ def make_demo_places(area, sectors):
 def make_excel(rows):
     fieldnames = [
         "Sektor", "Nama Outlet", "Alamat", "Latitude", "Longitude",
-        "Place ID", "Google Maps",
+        "Level Harga", "Rentang Harga", "Place ID", "Google Maps",
     ]
     dataframe = pd.DataFrame(rows, columns=fieldnames)
     output = io.BytesIO()
@@ -359,7 +412,8 @@ with st.sidebar:
     else:
         st.caption(
             "Mengambil semua halaman yang tersedia (maksimum 60 hasil per jenis). "
-            "Setiap halaman tambahan dapat menambah biaya Google Places API."
+            "Setiap halaman tambahan dapat menambah biaya. Field harga memakai "
+            "tier Enterprise dan mungkin menaikkan biaya Google Places API."
         )
 
 if "outlet_results" not in st.session_state:
@@ -419,6 +473,12 @@ if rows:
                 "Google Maps": st.column_config.LinkColumn("Google Maps", display_text="Buka peta ↗"),
                 "Latitude": st.column_config.NumberColumn(format="%.5f"),
                 "Longitude": st.column_config.NumberColumn(format="%.5f"),
+                "Level Harga": st.column_config.TextColumn(
+                    "Level harga", help="Kategori harga dari Google, jika tersedia."
+                ),
+                "Rentang Harga": st.column_config.TextColumn(
+                    "Rentang harga", help="Rentang nominal dari Google, jika tersedia."
+                ),
             },
         )
         st.download_button(
