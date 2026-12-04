@@ -1,0 +1,245 @@
+
+"""Streamlit UI for finding potential Masuya outlet prospects with Google Places."""
+
+import csv
+import io
+import os
+
+import pandas as pd
+import requests
+import streamlit as st
+
+
+PLACES_URL = "https://places.googleapis.com/v1/places:searchText"
+SECTORS = {
+    "Retail Outlet": "retail store",
+    "Food Service": "food service business",
+    "Restaurant": "restaurant",
+}
+FIELD_MASK = (
+    "places.id,places.displayName,places.formattedAddress,places.location"
+)
+
+
+def search_places(api_key, area, sectors, extra_keyword, page_size):
+    """Search Google Places once per selected sector and de-duplicate results."""
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": api_key,
+        "X-Goog-FieldMask": FIELD_MASK,
+    }
+    results = {}
+    errors = []
+
+    for sector in sectors:
+        query_parts = [extra_keyword.strip(), SECTORS[sector], f"in {area.strip()}"]
+        query = " ".join(part for part in query_parts if part)
+        payload = {
+            "textQuery": query,
+            "pageSize": page_size,
+            "languageCode": "id",
+            "regionCode": "ID",
+        }
+
+        try:
+            response = requests.post(
+                PLACES_URL, headers=headers, json=payload, timeout=30
+            )
+            response.raise_for_status()
+            places = response.json().get("places", [])
+            for place in places:
+                place_id = place.get("id")
+                if not place_id:
+                    continue
+
+                location = place.get("location", {})
+                results.setdefault(
+                    place_id,
+                    {
+                        "Sektor": sector,
+                        "Nama Outlet": place.get("displayName", {}).get("text", "-"),
+                        "Alamat": place.get("formattedAddress", "-"),
+                        "Latitude": location.get("latitude"),
+                        "Longitude": location.get("longitude"),
+                        "Place ID": place_id,
+                        "Google Maps": (
+                            "https://www.google.com/maps/search/?api=1"
+                            f"&query_place_id={place_id}"
+                        ),
+                    },
+                )
+        except requests.exceptions.RequestException as error:
+            detail = error.response.text if error.response is not None else str(error)
+            errors.append(f"{sector}: {detail[:500]}")
+        except (ValueError, KeyError) as error:
+            errors.append(f"{sector}: respons API tidak dapat dibaca ({error})")
+
+    return list(results.values()), errors
+
+
+def make_demo_places(area, sectors):
+    """Return clearly labeled sample rows for a free UI-only preview."""
+    rows = []
+    for sector in sectors:
+        for index in range(1, 3):
+            rows.append(
+                {
+                    "Sektor": sector,
+                    "Nama Outlet": f"Contoh {sector} {index} (DEMO)",
+                    "Alamat": f"Data simulasi untuk {area}",
+                    "Latitude": None,
+                    "Longitude": None,
+                    "Place ID": f"DEMO-{sector.replace(' ', '-').upper()}-{index}",
+                    "Google Maps": "",
+                }
+            )
+    return rows
+
+
+def make_csv(rows):
+    output = io.StringIO()
+    fieldnames = [
+        "Sektor", "Nama Outlet", "Alamat", "Latitude", "Longitude",
+        "Place ID", "Google Maps",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return "\ufeff" + output.getvalue()
+
+
+st.set_page_config(
+    page_title="Masuya | Outlet Prospect Finder",
+    page_icon="📍",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+      .stApp { background: #f5f7fb; }
+      .block-container { padding-top: 2rem; max-width: 1440px; }
+      .hero { padding: 1.5rem 1.8rem; border-radius: 18px; color: white;
+        background: linear-gradient(120deg, #102d4f, #176b70); margin-bottom: 1.3rem; }
+      .hero h1 { margin: 0; font-size: 2rem; }
+      .hero p { margin: .45rem 0 0; opacity: .88; }
+      [data-testid="stMetric"] { background: white; padding: 1rem;
+        border: 1px solid #e8edf3; border-radius: 14px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    '<div class="hero"><h1>📍 Masuya Outlet Prospect Finder</h1>'
+    '<p>Temukan calon outlet Retail, Food Service, dan Restaurant berdasarkan area.</p></div>',
+    unsafe_allow_html=True,
+)
+
+with st.sidebar:
+    st.header("Kriteria pencarian")
+    mode = st.radio("Mode penggunaan", ["Demo gratis", "Google Places API"])
+    api_key = ""
+    if mode == "Google Places API":
+        api_key = st.text_input(
+            "Google Maps API Key",
+            value=os.getenv("GOOGLE_MAPS_API_KEY", ""),
+            type="password",
+            help="Key hanya dipakai untuk sesi ini. Bisa juga diatur lewat environment variable.",
+        )
+    area = st.text_input("Kota / area", value="Surabaya, Indonesia")
+    sectors = st.multiselect(
+        "Jenis outlet",
+        options=list(SECTORS),
+        default=["Retail Outlet", "Food Service", "Restaurant"],
+    )
+    extra_keyword = st.text_input(
+        "Kata kunci tambahan", placeholder="Contoh: supermarket, bakery, cafe"
+    )
+    page_size = st.slider("Maksimum hasil per jenis", min_value=1, max_value=20, value=20)
+    search_clicked = st.button("🔎 Cari outlet", type="primary", use_container_width=True)
+    if mode == "Demo gratis":
+        st.caption("Mode demo memakai data simulasi dan tidak memanggil Google API.")
+    else:
+        st.caption("Pencarian Google Places API dapat menimbulkan biaya API.")
+
+if "outlet_results" not in st.session_state:
+    st.session_state.outlet_results = []
+
+if search_clicked:
+    if not area.strip():
+        st.sidebar.error("Kota atau area wajib diisi.")
+    elif not sectors:
+        st.sidebar.error("Pilih minimal satu jenis outlet.")
+    elif mode == "Demo gratis":
+        st.session_state.outlet_results = make_demo_places(area.strip(), sectors)
+        st.session_state.search_errors = []
+        st.session_state.searched_area = area
+        st.session_state.is_demo = True
+    elif not api_key:
+        st.sidebar.error("Masukkan Google Maps API Key terlebih dahulu.")
+    else:
+        with st.spinner("Sedang mencari calon outlet..."):
+            rows, errors = search_places(
+                api_key, area, sectors, extra_keyword, page_size
+            )
+        st.session_state.outlet_results = rows
+        st.session_state.search_errors = errors
+        st.session_state.searched_area = area
+        st.session_state.is_demo = False
+
+if st.session_state.get("search_errors"):
+    for error in st.session_state.search_errors:
+        st.warning(f"Sebagian pencarian gagal — {error}")
+
+rows = st.session_state.outlet_results
+if rows:
+    if st.session_state.get("is_demo"):
+        st.warning("MODE DEMO — seluruh outlet di bawah adalah data simulasi, bukan prospek aktual.")
+    dataframe = pd.DataFrame(rows)
+    st.subheader(f"Hasil pencarian — {st.session_state.get('searched_area', area)}")
+    metric_cols = st.columns(3)
+    metric_cols[0].metric("Outlet ditemukan", len(rows))
+    metric_cols[1].metric("Jenis outlet", dataframe["Sektor"].nunique())
+    metric_cols[2].metric("Memiliki koordinat", int(dataframe["Latitude"].notna().sum()))
+
+    sector_filter = st.multiselect(
+        "Filter sektor", options=list(dataframe["Sektor"].unique()),
+        default=list(dataframe["Sektor"].unique()),
+    )
+    filtered_rows = [row for row in rows if row["Sektor"] in sector_filter]
+    filtered_df = pd.DataFrame(filtered_rows)
+
+    tab_list, tab_map = st.tabs(["📋 Daftar outlet", "🗺️ Peta"])
+    with tab_list:
+        st.dataframe(
+            filtered_df,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Google Maps": st.column_config.LinkColumn("Google Maps", display_text="Buka peta ↗"),
+                "Latitude": st.column_config.NumberColumn(format="%.5f"),
+                "Longitude": st.column_config.NumberColumn(format="%.5f"),
+            },
+        )
+        st.download_button(
+            "⬇️ Download CSV",
+            data=make_csv(filtered_rows),
+            file_name="masuya_outlet_prospects.csv",
+            mime="text/csv",
+            disabled=not filtered_rows,
+        )
+    with tab_map:
+        map_df = filtered_df.dropna(subset=["Latitude", "Longitude"])
+        if map_df.empty:
+            st.info("Koordinat tidak tersedia untuk hasil yang dipilih.")
+        else:
+            st.map(map_df.rename(columns={"Latitude": "latitude", "Longitude": "longitude"}))
+
+    st.caption(
+        "Data berasal dari Google Places; verifikasi kecocokan outlet dan potensi bisnis "
+        "sebelum ditindaklanjuti. Hasil dibatasi maksimum 20 per jenis outlet per pencarian."
+    )
+else:
+    st.info("Atur kriteria di panel kiri, lalu pilih **Cari outlet** untuk memulai.")
